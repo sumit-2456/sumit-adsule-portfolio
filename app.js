@@ -494,19 +494,55 @@ function drawCalendar(days){
   });
   calendar.onpointerleave = e => {if(e.pointerType==='mouse') info.textContent=summary;};
 }
-drawCalendar(snapshot);
-const activityObserver = new IntersectionObserver(async ([entry])=>{
-  if(!entry.isIntersecting) return;
-  activityObserver.disconnect();
+let displayedDays = snapshot;
+drawCalendar(displayedDays);
+let calendarVisible = false;
+let refreshing = false;
+let refreshTimer;
+let lastAttempt = 0;
+
+async function refreshCalendar() {
+  clearTimeout(refreshTimer);
+  if (document.hidden || !calendarVisible || refreshing) return;
+  const delay = lastAttempt + 10000 - Date.now();
+  if (delay > 0) {
+    refreshTimer = setTimeout(refreshCalendar, delay);
+    return;
+  }
+  refreshing = true;
+  lastAttempt = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch('https://github-contributions-api.jogruber.de/v4/sumit-2456?y=last',{credentials:'omit',referrerPolicy:'no-referrer'});
-    if(!response.ok) return;
-    const {contributions:days} = await response.json();
-    if(!Array.isArray(days) || days.length<365 || days.length>373 || days.at(-1).date < snapshot.at(-1).date) return;
-    if(days.every((d,i)=>Number.isInteger(d.count) && d.count>=0 && Number.isInteger(d.level) && d.level>=0 && d.level<=4 &&
-      Date.parse(d.date)===Date.parse(days[0].date)+i*dayMs)) drawCalendar(days);
-  } catch { /* The dated GitHub snapshot stays visible when offline. */ }
-},{root:track});
+    const response = await fetch('https://github-contributions-api.jogruber.de/v4/sumit-2456?y=last', {
+      credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal
+    });
+    if (!response.ok) return;
+    const {contributions: days} = await response.json();
+    if (!Array.isArray(days) || days.length < 365 || days.length > 373) return;
+    if (displayedDays !== snapshot && days.at(-1).date < displayedDays.at(-1).date) return;
+    const firstDate = Date.parse(days[0].date);
+    if (!days.every((day, i) => Number.isInteger(day.count) && day.count >= 0 &&
+      Number.isInteger(day.level) && day.level >= 0 && day.level <= 4 &&
+      Date.parse(day.date) === firstDate + i * dayMs)) return;
+    if (days.length === displayedDays.length && days.every(({date, count, level}, i) =>
+      date === displayedDays[i].date && count === displayedDays[i].count && level === displayedDays[i].level)) return;
+    drawCalendar(days);
+    displayedDays = days;
+  } catch {
+    // Keep the last successful graph until the next check.
+  } finally {
+    clearTimeout(timeout);
+    refreshing = false;
+    if (calendarVisible && !document.hidden) refreshTimer = setTimeout(refreshCalendar, 60000);
+  }
+}
+document.addEventListener('visibilitychange', refreshCalendar);
+window.addEventListener('online', refreshCalendar);
+const activityObserver = new IntersectionObserver(entries => {
+  calendarVisible = entries.at(-1).isIntersecting;
+  refreshCalendar();
+}, {root: track});
 activityObserver.observe(calendar);
 
 initialized = true;
